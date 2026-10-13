@@ -11,6 +11,7 @@ def polynomialize(
     first_indep: sp.Symbol = sp.symbols("t"),
     second_indep: sp.Symbol = sp.symbols("x"),
     is_rat: bool = False,
+    printing: Optional[str] = "",  #'pprint' or 'latex'
 ) -> tuple[list[tuple[sp.Function, sp.Expr]], list[tuple[sp.Expr, sp.Expr]]]:
     """Transforms a system of nonlinear and non-polynomial equations into a polynomial
     system by introducing auxiliary variables.
@@ -26,6 +27,9 @@ def polynomialize(
     is_rat : optional
         If True, negative integer powers are considered polynomial and are not
         replaced by auxiliary variables
+    printing : optional
+        If 'pprint', prints the polynomialization in a human-readable format.
+        If 'latex', prints the polynomialization in LaTeX format.
 
     Returns
     -------
@@ -33,6 +37,8 @@ def polynomialize(
         a tuple with the polynomialized system of equations and the list of
         substitutions (original expression, new auxiliary function) introduced
     """
+    if printing and printing not in ["pprint", "latex"]:
+        raise ValueError(f"Unknown printing style: {printing}")
     count = 0
     j = 0
     new_vars = []
@@ -79,6 +85,16 @@ def polynomialize(
                     poly_func_eq[i][1].subs(new_vars),
                 )
         j += 1
+    if printing:
+        pde_order = get_sys_order([expr for _, expr in func_eq])
+        print_poly(
+            poly_func_eq,
+            new_vars,
+            first_indep,
+            second_indep,
+            pde_order,
+            p_style=printing,
+        )
     return poly_func_eq, new_vars
 
 
@@ -116,6 +132,11 @@ def get_non_pol_var(
                 if exp > 0 or (exp < 0 and is_rat):
                     return get_non_pol_var(args[0], is_rat, func_syms, new_var=new_var)
         for arg in args:
+            if arg.func == sp.Add or arg.func == sp.Mul:
+                if all(
+                    isinstance(subarg, (sp.Symbol, sp.Integer)) for subarg in arg.args
+                ):
+                    return expr
             if bool(arg.free_symbols & set(func_syms)):
                 return get_non_pol_var(arg, is_rat, func_syms, new_var=expr)
     else:
@@ -124,8 +145,6 @@ def get_non_pol_var(
         else:
             for arg in args:
                 new_var = get_non_pol_var(arg, is_rat, func_syms, new_var=new_var)
-                if new_var is not None:
-                    new_var = new_var
     return new_var
 
 
@@ -353,3 +372,60 @@ def polynomialize_and_quadratize(
     if printing:
         print_quad(quadratic_sys, p_style=printing)
     return quadratic_sys
+
+
+def print_poly(
+    poly_func_eq: list[tuple[sp.Function, sp.Expr]],
+    new_vars: list[tuple[sp.Function, sp.Expr]],
+    first_indep: sp.Symbol,
+    second_indep,
+    pde_order,
+    p_style: str,
+):
+    """Prints the polynomialization result, including the auxiliary variables
+    and the quadratic PDE system.
+
+    Parameters
+    ----------
+    poly_syst
+        The polynomial system containing the quadratization result
+    p_style
+        The printing style. 'pprint' for human-readable format,
+        'latex' for LaTeX format
+
+    Raises
+    ------
+    ValueError
+        If `p_style` is not 'pprint' or 'latex'
+    """
+    if p_style not in ["pprint", "latex"]:
+        raise ValueError(f"Unknown printing style: {p_style}")
+
+    subs = []
+    for fun, _ in poly_func_eq:
+        subs += [
+            (
+                sp.Derivative(fun, second_indep, i),
+                sp.symbols(f"{fun.name}_{second_indep.name}{i}"),
+            )
+            for i in range(pde_order, 0, -1)
+        ] + [(fun, sp.symbols(fun.name))]
+    subs += [(new_var, sp.symbols(new_var.name)) for _, new_var in new_vars]
+    poly_pde = [
+        (sp.symbols(f"{fun.name}{first_indep}"), rhs.subs(subs))
+        for fun, rhs in poly_func_eq
+    ]
+    nonpol_vars = [(sp.symbols(fun.name), expr.subs(subs)) for expr, fun in new_vars]
+
+    print("\nPolynomialization:")
+    for name, var in nonpol_vars:
+        if p_style == "latex":
+            print(sp.latex(sp.Eq(name, var)))
+        else:
+            sp.pprint(sp.Eq(name, var))
+    print("\nPolynomial PDE:")
+    for fun, rhs in poly_pde:
+        if p_style == "latex":
+            print(sp.latex(sp.Eq(fun, rhs)))
+        else:
+            sp.pprint(sp.Eq(fun, rhs))
