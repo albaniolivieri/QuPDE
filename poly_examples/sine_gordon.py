@@ -1,6 +1,6 @@
 import sympy as sp
 from sympy import Derivative as D
-from qupde.polynomialization import polynomialize_and_quadratize, polynomialize
+from qupde.polynomialization import polynomialize_and_quadratize
 
 t, x = sp.symbols("t x")
 u = sp.Function("u")(t, x)

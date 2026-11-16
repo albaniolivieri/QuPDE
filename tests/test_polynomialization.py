@@ -7,6 +7,9 @@ from sympy import (
     Function,
     exp,
     sin,
+    log,
+    sinh,
+    cosh,
 )
 from sympy import Derivative as D
 
@@ -111,8 +114,41 @@ def test_data():
                 (v, 2 * (-omega) * u**0.2 * v**1.3),
             ]
         ),
+        # u_t = u_x^1.3 * u^1.5
         PDECase([(u, D(u, x) ** 1.3 * u**1.5)]),
+        # u_t = exp(u_x)
         PDECase([(u, exp(D(u, x)))]),
+        # u_t = u_xx + log(u)
+        PDECase([(u, D(u, x, 2) + log(u))]),
+        # u_t = log(1 + u^2)
+        PDECase([(u, log(1 + u**2))]),
+        # u_t = sinh(u)
+        PDECase([(u, sinh(u))]),
+        # u_t = u_xx - cosh(u)
+        PDECase([(u, D(u, x, 2) - cosh(u))]),
+        # u_t = sinh(u) * cosh(u) * u_x
+        PDECase([(u, sinh(u) * cosh(u) * D(u, x))]),
+        # u_t = cosh(sinh(u))
+        PDECase([(u, cosh(sinh(u)))]),
+        # u_t = log(v)
+        # v_t = sinh(u) - v
+        PDECase(
+            [
+                (u, log(v)),
+                (v, sinh(u) - v),
+            ]
+        ),
+        # u_t = omega * sinh(omega * u)
+        PDECase([(u, omega * sinh(omega * u))]),
+        # u_t = cosh(u_x)
+        PDECase([(u, cosh(D(u, x)))]),
+        # u_t = log(omega) * u
+        PDECase([(u, log(omega) * u)], is_polynomial=True),
+        PDECase([(u, u ** (-0.5))]),
+        # u_t = u^(1/2) + u^(3/2)
+        PDECase([(u, u ** (1 / 2) + u ** (3 / 2))]),
+        # u_t = u^(2/3) u_xx: u^(2/3)
+        PDECase([(u, u ** (2 / 3) * D(u, x, 2))]),
     ]
 
     test_cases_rat = [
@@ -130,6 +166,12 @@ def test_data():
                 (z, (1 - z) * v - alpha * z**alpha),
             ]
         ),
+        # u_t = log(u)
+        PDECase([(u, log(u))]),
+        # u_t = 1 / (1 + cosh(u))
+        PDECase([(u, 1 / (1 + cosh(u)))]),
+        # u_t = sinh(u) / u
+        PDECase([(u, sinh(u) / u)]),
     ]
 
     return {
@@ -150,7 +192,6 @@ def polynomialization_test(test_cases, data, is_rat):
         print("\nTest case: ")
         [print(f"Derivative({eq[0]}, t)", "=", eq[1]) for eq in test.func_eq]
         poly_syst, aux_vars = polynomialize(test.func_eq, is_rat=is_rat)
-        print("poly_syst, aux_vars", poly_syst, aux_vars)
         if test.is_polynomial:
             assert len(aux_vars) == 0, (
                 f"Expected no new variables for polynomial system, got {aux_vars}"

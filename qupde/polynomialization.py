@@ -1,9 +1,11 @@
-from typing import Optional, Union
+from typing import Optional
 import sympy as sp
 from .quadratization import quadratize, print_quad
 from .utils import get_sys_order
+from itertools import product
+from collections import defaultdict
 
-non_pol_funcs = [sp.exp, sp.sin, sp.cos, sp.Pow]
+non_pol_funcs = [sp.exp, sp.sin, sp.cos, sp.Pow, sp.log, sp.sinh, sp.cosh]
 
 
 def polynomialize(
@@ -26,10 +28,10 @@ def polynomialize(
         The second independent variable of the PDE
     is_rat : optional
         If True, negative integer powers are considered polynomial and are not
-        replaced by auxiliary variables
+        replaced by auxiliary variables to obtain a rational system
     printing : optional
-        If 'pprint', prints the polynomialization in a human-readable format.
-        If 'latex', prints the polynomialization in LaTeX format.
+        If 'pprint', prints the polynomialization in a human-readable format
+        If 'latex', prints the polynomialization in LaTeX format
 
     Returns
     -------
@@ -43,7 +45,9 @@ def polynomialize(
     j = 0
     new_vars = []
     func_syms = [first_indep, second_indep]
-    poly_func_eq = func_eq.copy()
+    poly_func_eq = [(func, sp.nsimplify(rhs)) for func, rhs in func_eq]
+    pow_subs = {}
+    powers = defaultdict(list)
     while j < len(poly_func_eq):
         while True:
             new_eqs = []
@@ -55,18 +59,51 @@ def polynomialize(
             if (
                 new_var.func == sp.Pow
                 and new_var.args[1].is_number
-                and not new_var.args[1].is_integer
-                and new_var.args[1] < 1
+                and (not new_var.args[1].is_integer or new_var.args[0] in powers)
             ):
-                new_eqs, count = handle_rational_power(
-                    new_var,
-                    new_vars,
-                    poly_func_eq,
-                    count,
-                    is_rat,
-                    first_indep,
-                    second_indep,
+                base = new_var.args[0]
+                power_list = powers[base]
+                new_pow = sp.Rational(new_var.args[1])
+                is_new_var, ans_list = is_new_pow_var(
+                    new_pow, [sp.Integer(1)] + power_list, noneg=not is_rat
                 )
+                if is_new_var:
+                    var_name = sp.Function(f"p_{count}")(first_indep, second_indep)
+                    new_vars.append((new_var, var_name))
+                    new_eqs.append(
+                        (
+                            var_name,
+                            get_new_eq(new_var, poly_func_eq, first_indep).xreplace(
+                                dict(new_vars)
+                            ),
+                        )
+                    )
+                    powers[new_var.args[0]].append(new_pow)
+                    pow_subs[new_var] = var_name
+                    count += 1
+                else:
+                    pow_vars = [base] + [
+                        p
+                        for prev_pow in power_list
+                        for expr, p in new_vars
+                        if expr.func == sp.Pow
+                        and expr.args[0] == base
+                        and sp.Rational(expr.args[1]) == prev_pow
+                    ]
+                    # base^new_pow = prod p_i^c_i
+                    replacement = sp.Mul(
+                        *[p**c for p, c in zip(pow_vars, ans_list.values())]
+                    )
+                    poly_func_eq = [
+                        (func, rhs.xreplace({new_var: replacement}))
+                        for func, rhs in poly_func_eq
+                    ]
+                shift = minimize_pow_vars(
+                    powers, new_vars, poly_func_eq, new_eqs, j, noneg=not is_rat
+                )
+                j -= shift
+                kept = {p for _, p in new_vars}
+                pow_subs = {e: p for e, p in pow_subs.items() if p in kept}
             else:
                 var_name = sp.Function(f"p_{count}")(first_indep, second_indep)
                 new_vars.append((new_var, var_name))
@@ -78,13 +115,17 @@ def polynomialize(
                 )
                 count += 1
 
+            other_subs = [(e, p) for e, p in new_vars if e not in pow_subs]
             poly_func_eq.extend(new_eqs)
             for i in range(len(poly_func_eq)):
                 poly_func_eq[i] = (
                     poly_func_eq[i][0],
-                    poly_func_eq[i][1].subs(new_vars),
+                    poly_func_eq[i][1].xreplace(pow_subs).subs(other_subs),
                 )
         j += 1
+    poly_func_eq, new_vars = renumber_vars(
+        poly_func_eq, new_vars, first_indep, second_indep
+    )
     if printing:
         pde_order = get_sys_order([expr for _, expr in func_eq])
         print_poly(
@@ -96,6 +137,67 @@ def polynomialize(
             p_style=printing,
         )
     return poly_func_eq, new_vars
+
+
+def minimize_pow_vars(
+    powers, new_vars, poly_func_eq, new_eqs, curr_eq_index, noneg=False
+):
+    """Removes the auxiliary variables of fractional powers that can be written as
+    a product of integer powers of the base and of the other auxiliary variables
+    with the same base.
+
+    Parameters
+    ----------
+    powers
+        Dictionary mapping each base to the list of exponents that have an
+        auxiliary variable
+    new_vars
+        Accumulated list of auxiliary variables in the form (expression, symbol)
+    poly_func_eq
+        Current system of equations as (function, rhs) tuples
+    new_eqs
+        Equations introduced in the current iteration that are not yet in
+        `poly_func_eq`
+    curr_eq_index
+        Index of the equation of `poly_func_eq` currently being polynomialized
+    noneg : optional
+        If True, only combinations with nonnegative coefficients are accepted, so
+        that no negative powers are introduced. Default is False
+
+    Returns
+    -------
+    int
+        Number of removed equations that were placed before `curr_eq_index`, used
+        to correct the index of the current equation
+    """
+    shift = 0
+    for base in powers.keys():
+        for prev_pow in list(powers[base]):
+            others = [sp.Integer(1)] + [pw for pw in powers[base] if pw != prev_pow]
+            is_new_var, coeffs = is_new_pow_var(prev_pow, others, noneg=noneg)
+            if is_new_var:
+                continue
+            pow_to_var = {sp.Integer(1): base}
+            pow_to_var.update(
+                {
+                    sp.Rational(expr.args[1]): p
+                    for expr, p in new_vars
+                    if expr.func == sp.Pow and expr.args[0] == base
+                }
+            )
+            repeat_var = pow_to_var[prev_pow]
+            refac = sp.Mul(
+                *[pow_to_var[pw] ** c for pw, c in zip(others, coeffs.values())]
+            )
+            powers[base].remove(prev_pow)
+            new_vars[:] = [(expr, p) for expr, p in new_vars if p != repeat_var]
+            idx = [func for func, _ in poly_func_eq].index(repeat_var)
+            if idx < curr_eq_index:
+                shift += 1
+            del poly_func_eq[idx]
+            for eqs in (poly_func_eq, new_eqs):
+                eqs[:] = [(func, rhs.subs(repeat_var, refac)) for func, rhs in eqs]
+    return shift
 
 
 def get_non_pol_var(
@@ -148,123 +250,152 @@ def get_non_pol_var(
     return new_var
 
 
-def handle_rational_power(
-    new_var: sp.Expr,
-    new_vars: list[tuple[sp.Expr, sp.Expr]],
-    poly_func_eq: list[tuple[sp.Function, sp.Expr]],
-    count: int,
-    is_rat: bool,
-    first_indep: sp.Symbol,
-    second_indep: sp.Symbol,
-) -> tuple[list[tuple[sp.Function, sp.Expr]], int]:
-    """Derives auxiliary variables for a fractional-power non-polynomial expression.
-
-    Handles two cases depending on the sign of the exponent (alpha):
-    - alpha < 0: introduces base^(alpha + neg_power) as the new variable
-    - alpha > 0: introduces base^alpha directly as the new variable
+def rewrite_as_int(powers, new_power):
+    """Scales a list of rational exponents and a new exponent by the least common
+    multiple of their denominators, so that all of them become integers.
 
     Parameters
     ----------
-    new_var
-        The fractional-power expression
-    new_vars
-        Accumulated list of auxiliary variables in the form (expression, symbol)
-    poly_func_eq
-        Current system of equations as (function, rhs) tuples
-    count
-        Current auxiliary variable counter
-    is_rat
-        If False, 1/base is introduced as p_i
-    first_indep
-        First independent variable
-    second_indep
-        Second independent variable
+    powers
+        Rational exponents that already have an auxiliary variable
+    new_power
+        The exponent of the new fractional power
 
     Returns
     -------
-    tuple[list[tuple], int]
-        New equations introduced and the updated counter
+    tuple[sp.Integer, list[sp.Integer]]
+        The scaled new exponent and the list of scaled previous exponents
     """
-    new_eqs = []
-    rat_var = new_var.args[0] ** -1
-    neg_power = sp.ceiling(abs(new_var.args[1]))
-    dummy = sp.Dummy("inv")
-    if is_rat:
-        rat_var_tup = (rat_var, dummy)
-    else:
-        if not any(var[0].equals(rat_var) for var in new_vars):
-            var_name = sp.Function(f"p_{count}")(first_indep, second_indep)
-            new_vars.append((rat_var, var_name))
-            count += 1
-            poly_func_eq[:] = [(func, rhs.subs(new_vars)) for func, rhs in poly_func_eq]
-            new_eqs.append(
-                (
-                    var_name,
-                    get_new_eq(
-                        rat_var,
-                        poly_func_eq,
-                        first_indep,
-                        frac_var=(rat_var, var_name),
-                        orig_var=new_var,
-                        neg_power=neg_power,
-                    ).subs(new_vars),
-                )
-            )
-        rat_var_tup = next(t for t in new_vars if t[0] == rat_var)
-    if new_var.args[1] < 0 and not any(
-        var[0].equals(new_var.args[0] ** (new_var.args[1] + neg_power))
-        for var in new_vars
-    ):
-        var_name = sp.Function(f"p_{count}")(first_indep, second_indep)
-        float_var = new_var.args[0] ** (new_var.args[1] + neg_power)
-        new_vars.append((float_var, var_name))
-        count += 1
-        new_eqs.append(
-            (
-                var_name,
-                get_new_eq(
-                    float_var,
-                    poly_func_eq,
-                    first_indep,
-                    frac_var=rat_var_tup,
-                    neg_power=neg_power,
-                )
-                .subs(new_vars)
-                .subs(dummy, rat_var),
-            )
-        )
-        poly_func_eq[:] = [(func, rhs.subs(new_vars)) for func, rhs in poly_func_eq]
-    elif new_var.args[1] > 0 and not any(
-        var[0].equals(new_var.args[0] ** (new_var.args[1])) for var in new_vars
-    ):
-        var_name = sp.Function(f"p_{count}")(first_indep, second_indep)
-        new_vars.append((new_var.args[0] ** (new_var.args[1]), var_name))
-        count += 1
-        new_eqs.append(
-            (
-                var_name,
-                get_new_eq(
-                    new_var.args[0] ** (new_var.args[1]),
-                    poly_func_eq,
-                    first_indep,
-                    frac_var=rat_var_tup,
-                    neg_power=neg_power,
-                )
-                .subs(new_vars)
-                .subs(dummy, rat_var),
-            )
-        )
-        poly_func_eq[:] = [(func, rhs.subs(new_vars)) for func, rhs in poly_func_eq]
-    return new_eqs, count
+    new_rat = sp.Rational(str(new_power))
+    # powers in list have to be rational
+    d = sp.ilcm(*[power.q for power in powers], new_rat.q)
+    num_target = new_rat * d
+    list_ints = [power * d for power in powers]
+    return num_target, list_ints
+
+
+def int_linear_comb(target, nums, noneg=False):
+    """Finds integer coefficients c_i such that sum(c_i * nums_i) = target.
+
+    Parameters
+    ----------
+    target
+        The integer to be written as a linear combination
+    nums
+        The integers of the linear combination
+    noneg : optional
+        If True, only nonnegative coefficients are accepted. Default is False
+
+    Returns
+    -------
+    dict or None
+        Dictionary mapping each number of `nums` to its coefficient, or None if
+        no combination was found
+    """
+    g = nums[0]
+    coeffs = {nums[0]: 1}
+
+    # Iteratively find GCD and update coefficients
+    for i in range(1, len(nums)):
+        x, y, g = sp.gcdex(g, nums[i])
+        coeffs = {k: int(v * x) for k, v in coeffs.items()}
+        coeffs[nums[i]] = int(y)
+
+    # Check if target is divisible by the overall GCD
+    if target % g != 0:
+        return None
+
+    if noneg:
+        if all(n > 0 for n in nums) and target < 0:
+            return None
+        max_bound = max(abs(target), *(abs(n) for n in nums))
+        small = smallest_int_comb(target, nums, max_bound, noneg=True)
+        if small is None:
+            return None
+        return dict(zip(nums, small))
+
+    # Scale coefficients to match the target
+    scale = int(target // g)
+    coeffs = {k: v * scale for k, v in coeffs.items()}
+
+    max_bound = sum(abs(c) for c in coeffs.values())
+    small = smallest_int_comb(target, nums, max_bound)
+    return dict(zip(nums, small))
+
+
+def is_new_pow_var(new_pow_var, prev_pow_vars, noneg=False):
+    """Checks if a power of a base needs a new auxiliary variable, or if it can be
+    written as a product of integer powers of the auxiliary variables already
+    introduced for the same base.
+
+    Parameters
+    ----------
+    new_pow_var
+        The exponent of the new power
+    prev_pow_vars
+        Exponents of the same base that can be used in the combination. The
+        exponent 1 stands for the base itself
+    noneg : optional
+        If True, only combinations with nonnegative coefficients are accepted.
+        Default is False
+
+    Returns
+    -------
+    tuple[bool, dict or None]
+        True and None if a new auxiliary variable is needed. Otherwise, False and
+        the dictionary with the coefficients of the combination, in the same order
+        as `prev_pow_vars`
+    """
+    if not prev_pow_vars:
+        return True, None
+    target, pows_int = rewrite_as_int(prev_pow_vars, new_pow_var)
+    coeffs = int_linear_comb(target, pows_int, noneg=noneg)
+    if coeffs is None:
+        return True, coeffs
+    return False, coeffs
+
+
+def smallest_int_comb(target, nums, max_bound, noneg=False):
+    """Searches the integer coefficients c_i with sum(c_i * nums_i) = target and
+    minimal sum(|c_i|). Ties are broken by preferring fewer negative coefficients.
+
+    Parameters
+    ----------
+    target
+        The integer to be written as a linear combination
+    nums
+        The integers of the linear combination
+    max_bound
+        Upper bound on |c_i|. If it is at least sum(|c_i|) of a known solution,
+        the minimal solution is in the searched range
+    noneg : optional
+        If True, only nonnegative coefficients are searched. Default is False
+
+    Returns
+    -------
+    tuple[int] or None
+        The coefficients of the minimal combination, in the same order as `nums`,
+        or None if no combination exists with |c_i| <= max_bound
+    """
+    best = None
+    for bound in range(1, max_bound + 1):
+        if best is not None and bound >= best[0][0]:
+            break
+        for coeffs in product(
+            range(0 if noneg else -bound, bound + 1), repeat=len(nums)
+        ):
+            if sum(c * n for c, n in zip(coeffs, nums)) != target:
+                continue
+            key = (sum(abs(c) for c in coeffs), sum(c < 0 for c in coeffs))
+            if best is None or key < best[0]:
+                best = (key, coeffs)
+    return best[1] if best is not None else None
 
 
 def get_new_eq(
     new_var: sp.Expr,
     func_eq: list[tuple[sp.Function, sp.Expr]],
     first_indep: sp.Symbol,
-    frac_var: Optional[tuple[sp.Expr, sp.Expr]] = None,
-    orig_var: Union[sp.Expr, int] = 0,
-    neg_power: int = 1,
 ) -> sp.Expr:
     """Derives the evolution equation for a newly introduced auxiliary variable
 
@@ -292,28 +423,9 @@ def get_new_eq(
         The derived equation for the new auxiliary variable
     """
     refac = [(sp.Derivative(func, first_indep), eq) for func, eq in func_eq]
-    wt_expr = sp.nsimplify(
+    wt = sp.nsimplify(
         sp.Derivative(new_var, first_indep).doit().subs(refac).doit()
     )
-    wt = wt_expr
-    if frac_var is not None and orig_var == 0:
-        base = new_var.args[0]
-        alpha = sp.nsimplify(new_var.args[1])
-        for atom in wt_expr.atoms(sp.Pow):
-            if atom.args[0] == base:
-                beta = sp.nsimplify(atom.args[1])
-                # solves base^(neg_power) * base^(beta) = base^(m*alpha)
-                m = (beta + neg_power) / alpha
-                if m.is_integer and m >= 0:
-                    wt = wt_expr.subs(
-                        atom, frac_var[1] ** neg_power * base ** (m * alpha)
-                    )
-                break
-    elif orig_var != 0:
-        wt = wt_expr.subs(
-            sp.nsimplify(new_var.args[0] ** (orig_var.args[1] + (new_var.args[1] - 1))),
-            frac_var[1] ** (1 + neg_power) * new_var.args[0] ** (orig_var.args[1]),
-        )
     return wt
 
 
@@ -374,6 +486,37 @@ def polynomialize_and_quadratize(
     return quadratic_sys
 
 
+def renumber_vars(poly_func_eq, new_vars, first_indep, second_indep):
+    """Renames the auxiliary variables in the order of `new_vars`,
+    removing the gaps left by the variables eliminated during the polynomialization.
+
+    Parameters
+    ----------
+    poly_func_eq
+        The polynomial system as (function, rhs) tuples
+    new_vars
+        List of auxiliary variables in the form (expression, symbol)
+    first_indep
+        The first independent variable of the PDE
+    second_indep
+        The second independent variable of the PDE
+
+    Returns
+    -------
+    tuple[list[tuple], list[tuple]]
+        The system and the list of auxiliary variables with the new names
+    """
+    rename = {
+        p: sp.Function(f"p_{i}")(first_indep, second_indep)
+        for i, (_, p) in enumerate(new_vars)
+    }
+    poly_func_eq = [
+        (func.xreplace(rename), rhs.xreplace(rename)) for func, rhs in poly_func_eq
+    ]
+    new_vars = [(expr.xreplace(rename), rename[p]) for expr, p in new_vars]
+    return poly_func_eq, new_vars
+
+
 def print_poly(
     poly_func_eq: list[tuple[sp.Function, sp.Expr]],
     new_vars: list[tuple[sp.Function, sp.Expr]],
@@ -383,12 +526,20 @@ def print_poly(
     p_style: str,
 ):
     """Prints the polynomialization result, including the auxiliary variables
-    and the quadratic PDE system.
+    and the polynomial PDE system.
 
     Parameters
     ----------
-    poly_syst
-        The polynomial system containing the quadratization result
+    poly_func_eq
+        The polynomial system as (function, rhs) tuples
+    new_vars
+        List of auxiliary variables in the form (expression, symbol)
+    first_indep
+        The first independent variable of the PDE
+    second_indep
+        The second independent variable of the PDE
+    pde_order
+        The order of the original PDE, used to name the spatial derivatives
     p_style
         The printing style. 'pprint' for human-readable format,
         'latex' for LaTeX format
