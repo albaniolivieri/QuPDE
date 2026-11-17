@@ -39,6 +39,8 @@ def polynomialize(
         a tuple with the polynomialized system of equations and the list of
         substitutions (original expression, new auxiliary function) introduced
     """
+
+    # Gleb: I think adding some comments in this function (like splitting into stages maybe) would be useful
     if printing and printing not in ["pprint", "latex"]:
         raise ValueError(f"Unknown printing style: {printing}")
     count = 0
@@ -94,6 +96,7 @@ def polynomialize(
                     replacement = sp.Mul(
                         *[p**c for p, c in zip(pow_vars, ans_list.values())]
                     )
+                    # Gleb:why not just add this to pow_subs ?
                     poly_func_eq = [
                         (func, rhs.xreplace({new_var: replacement}))
                         for func, rhs in poly_func_eq
@@ -101,6 +104,7 @@ def polynomialize(
                 shift = minimize_pow_vars(
                     powers, new_vars, poly_func_eq, new_eqs, j, noneg=not is_rat
                 )
+                # Gleb: do we really need the shift and then renumbering? We can just keep going having non necessarily consequtive indices and renumber at the end
                 j -= shift
                 kept = {p for _, p in new_vars}
                 pow_subs = {e: p for e, p in pow_subs.items() if p in kept}
@@ -266,6 +270,7 @@ def rewrite_as_int(powers, new_power):
     tuple[sp.Integer, list[sp.Integer]]
         The scaled new exponent and the list of scaled previous exponents
     """
+    # Gleb: why conversion to string ???
     new_rat = sp.Rational(str(new_power))
     # powers in list have to be rational
     d = sp.ilcm(*[power.q for power in powers], new_rat.q)
