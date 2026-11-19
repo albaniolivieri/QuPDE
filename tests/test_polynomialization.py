@@ -144,7 +144,7 @@ def test_data():
         PDECase([(u, cosh(D(u, x)))]),
         # u_t = log(omega) * u
         PDECase([(u, log(omega) * u)], is_polynomial=True),
-        PDECase([(u, u ** (-0.5))]),
+        PDECase([(u, u ** (-0.57))]),
         # u_t = u^(1/2) + u^(3/2)
         PDECase([(u, u ** (1 / 2) + u ** (3 / 2))]),
         # u_t = u^(2/3) u_xx: u^(2/3)

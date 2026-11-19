@@ -39,8 +39,6 @@ def polynomialize(
         a tuple with the polynomialized system of equations and the list of
         substitutions (original expression, new auxiliary function) introduced
     """
-
-    # Gleb: I think adding some comments in this function (like splitting into stages maybe) would be useful
     if printing and printing not in ["pprint", "latex"]:
         raise ValueError(f"Unknown printing style: {printing}")
     count = 0
@@ -50,14 +48,18 @@ def polynomialize(
     poly_func_eq = [(func, sp.nsimplify(rhs)) for func, rhs in func_eq]
     pow_subs = {}
     powers = defaultdict(list)
+    removed_vars = set()
+
     while j < len(poly_func_eq):
         while True:
+            # Stage 1: find the innermost non-polynomial subterm in the rhs of equation j
             new_eqs = []
             new_var = get_non_pol_var(
                 poly_func_eq[j][1], is_rat=is_rat, func_syms=func_syms
             )
             if not new_var:
                 break
+            # Stage 2: handle auxiliary variables with noninteger powers
             if (
                 new_var.func == sp.Pow
                 and new_var.args[1].is_number
@@ -69,6 +71,8 @@ def polynomialize(
                 is_new_var, ans_list = is_new_pow_var(
                     new_pow, [sp.Integer(1)] + power_list, noneg=not is_rat
                 )
+                # Stage 2.1: decide whether the auxiliary variable can be rewritten using
+                # previously defined ones
                 if is_new_var:
                     var_name = sp.Function(f"p_{count}")(first_indep, second_indep)
                     new_vars.append((new_var, var_name))
@@ -96,18 +100,12 @@ def polynomialize(
                     replacement = sp.Mul(
                         *[p**c for p, c in zip(pow_vars, ans_list.values())]
                     )
-                    # Gleb:why not just add this to pow_subs ?
-                    poly_func_eq = [
-                        (func, rhs.xreplace({new_var: replacement}))
-                        for func, rhs in poly_func_eq
-                    ]
-                shift = minimize_pow_vars(
-                    powers, new_vars, poly_func_eq, new_eqs, j, noneg=not is_rat
+                    pow_subs[new_var] = replacement
+                removed_vars |= minimize_pow_vars(
+                    powers, new_vars, poly_func_eq, new_eqs, noneg=not is_rat
                 )
-                # Gleb: do we really need the shift and then renumbering? We can just keep going having non necessarily consequtive indices and renumber at the end
-                j -= shift
-                kept = {p for _, p in new_vars}
-                pow_subs = {e: p for e, p in pow_subs.items() if p in kept}
+                pow_subs = {e: p for e, p in pow_subs.items() if p not in removed_vars}
+            # Stage 3: get the evolution equation for the rest of nonpolynomial functions
             else:
                 var_name = sp.Function(f"p_{count}")(first_indep, second_indep)
                 new_vars.append((new_var, var_name))
@@ -118,7 +116,7 @@ def polynomialize(
                     )
                 )
                 count += 1
-
+            # Stage 4: Substitute the auxiliary variables in the system's equations
             other_subs = [(e, p) for e, p in new_vars if e not in pow_subs]
             poly_func_eq.extend(new_eqs)
             for i in range(len(poly_func_eq)):
@@ -127,9 +125,12 @@ def polynomialize(
                     poly_func_eq[i][1].xreplace(pow_subs).subs(other_subs),
                 )
         j += 1
+    # Stage 5: assign numbers to the auxiliary variables
+    poly_func_eq = [(f, rhs) for f, rhs in poly_func_eq if f not in removed_vars]
     poly_func_eq, new_vars = renumber_vars(
         poly_func_eq, new_vars, first_indep, second_indep
     )
+    # Stage 6: handle printing option
     if printing:
         pde_order = get_sys_order([expr for _, expr in func_eq])
         print_poly(
@@ -143,9 +144,7 @@ def polynomialize(
     return poly_func_eq, new_vars
 
 
-def minimize_pow_vars(
-    powers, new_vars, poly_func_eq, new_eqs, curr_eq_index, noneg=False
-):
+def minimize_pow_vars(powers, new_vars, poly_func_eq, new_eqs, noneg=False):
     """Removes the auxiliary variables of fractional powers that can be written as
     a product of integer powers of the base and of the other auxiliary variables
     with the same base.
@@ -162,8 +161,6 @@ def minimize_pow_vars(
     new_eqs
         Equations introduced in the current iteration that are not yet in
         `poly_func_eq`
-    curr_eq_index
-        Index of the equation of `poly_func_eq` currently being polynomialized
     noneg : optional
         If True, only combinations with nonnegative coefficients are accepted, so
         that no negative powers are introduced. Default is False
@@ -174,7 +171,7 @@ def minimize_pow_vars(
         Number of removed equations that were placed before `curr_eq_index`, used
         to correct the index of the current equation
     """
-    shift = 0
+    removed = set()
     for base in powers.keys():
         for prev_pow in list(powers[base]):
             others = [sp.Integer(1)] + [pw for pw in powers[base] if pw != prev_pow]
@@ -195,13 +192,12 @@ def minimize_pow_vars(
             )
             powers[base].remove(prev_pow)
             new_vars[:] = [(expr, p) for expr, p in new_vars if p != repeat_var]
+            removed.add(repeat_var)
             idx = [func for func, _ in poly_func_eq].index(repeat_var)
-            if idx < curr_eq_index:
-                shift += 1
-            del poly_func_eq[idx]
+            poly_func_eq[idx] = (repeat_var, sp.Integer(0))
             for eqs in (poly_func_eq, new_eqs):
                 eqs[:] = [(func, rhs.subs(repeat_var, refac)) for func, rhs in eqs]
-    return shift
+    return removed
 
 
 def get_non_pol_var(
@@ -270,8 +266,7 @@ def rewrite_as_int(powers, new_power):
     tuple[sp.Integer, list[sp.Integer]]
         The scaled new exponent and the list of scaled previous exponents
     """
-    # Gleb: why conversion to string ???
-    new_rat = sp.Rational(str(new_power))
+    new_rat = sp.Rational(new_power)
     # powers in list have to be rational
     d = sp.ilcm(*[power.q for power in powers], new_rat.q)
     num_target = new_rat * d
@@ -412,15 +407,6 @@ def get_new_eq(
         The current system of equations as tuples (function, rhs expression)
     first_indep
         The first independent variable (differentiation variable)
-    frac_var : optional
-        Tuple (rat_expr, sym) where rat_expr is base^(-1) and sym is the symbol
-        representing 1/base in the chain rule computation
-    orig_var : optional
-        The original non-polynomial variable that triggered the introduction of an
-        auxiliary variable of type base^(-1). Default is 0
-    neg_power : optional
-        Ceiling of the absolute value of the fractional exponent of new_var.
-        Sets the power of the 1/base symbol. Default is 1
 
     Returns
     -------
@@ -428,9 +414,7 @@ def get_new_eq(
         The derived equation for the new auxiliary variable
     """
     refac = [(sp.Derivative(func, first_indep), eq) for func, eq in func_eq]
-    wt = sp.nsimplify(
-        sp.Derivative(new_var, first_indep).doit().subs(refac).doit()
-    )
+    wt = sp.nsimplify(sp.Derivative(new_var, first_indep).doit().subs(refac).doit())
     return wt
 
 
