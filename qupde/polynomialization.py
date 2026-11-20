@@ -45,7 +45,9 @@ def polynomialize(
     j = 0
     new_vars = []
     func_syms = [first_indep, second_indep]
-    poly_func_eq = [(func, sp.nsimplify(rhs)) for func, rhs in func_eq]
+    poly_func_eq = [
+        (func, split_sym_powers(sp.nsimplify(rhs), func_syms)) for func, rhs in func_eq
+    ]
     pow_subs = {}
     powers = defaultdict(list)
     removed_vars = set()
@@ -71,21 +73,28 @@ def polynomialize(
                 is_new_var, ans_list = is_new_pow_var(
                     new_pow, [sp.Integer(1)] + power_list, noneg=not is_rat
                 )
-                # Stage 2.1: decide whether the auxiliary variable can be rewritten using
+                # Stage 2.a: decide whether the auxiliary variable can be rewritten using
                 # previously defined ones
                 if is_new_var:
+                    same_sign = [pw for pw in power_list if (pw > 0) == (new_pow > 0)]
+                    g = rat_gcd([new_pow] + same_sign)
+                    # all other exponents of base are multiples of new_pow: reuse
+                    # the original expression
+                    root = sp.Pow(base, g, evaluate=False) if g != new_pow else new_var
                     var_name = sp.Function(f"p_{count}")(first_indep, second_indep)
-                    new_vars.append((new_var, var_name))
+                    new_vars.append((root, var_name))
                     new_eqs.append(
                         (
                             var_name,
-                            get_new_eq(new_var, poly_func_eq, first_indep).xreplace(
+                            get_new_eq(root, poly_func_eq, first_indep).xreplace(
                                 dict(new_vars)
                             ),
                         )
                     )
-                    powers[new_var.args[0]].append(new_pow)
-                    pow_subs[new_var] = var_name
+                    powers[base].append(g)
+                    pow_subs[root] = var_name
+                    # int(new_pow / g) is always an integer because new_pow is a multiple of g
+                    pow_subs[new_var] = var_name ** int(new_pow / g)
                     count += 1
                 else:
                     pow_vars = [base] + [
@@ -93,6 +102,7 @@ def polynomialize(
                         for prev_pow in power_list
                         for expr, p in new_vars
                         if expr.func == sp.Pow
+                        and expr.args[1].is_number
                         and expr.args[0] == base
                         and sp.Rational(expr.args[1]) == prev_pow
                     ]
@@ -122,17 +132,21 @@ def polynomialize(
             for i in range(len(poly_func_eq)):
                 poly_func_eq[i] = (
                     poly_func_eq[i][0],
-                    poly_func_eq[i][1].xreplace(pow_subs).subs(other_subs),
+                    split_sym_powers(
+                        poly_func_eq[i][1].xreplace(pow_subs).subs(other_subs),
+                        func_syms,
+                    ),
                 )
         j += 1
-    # Stage 5: assign numbers to the auxiliary variables
+    # Stage 5: assign numbers to the auxiliary variables and make sure polynomial terms cancel
     poly_func_eq = [(f, rhs) for f, rhs in poly_func_eq if f not in removed_vars]
+    poly_func_eq = [(f, sp.expand_mul(rhs)) for f, rhs in poly_func_eq]
     poly_func_eq, new_vars = renumber_vars(
         poly_func_eq, new_vars, first_indep, second_indep
     )
     # Stage 6: handle printing option
     if printing:
-        pde_order = get_sys_order([expr for _, expr in func_eq])
+        pde_order = get_sys_order([expr for _, expr in poly_func_eq])
         print_poly(
             poly_func_eq,
             new_vars,
@@ -144,10 +158,85 @@ def polynomialize(
     return poly_func_eq, new_vars
 
 
+def rat_gcd(exps):
+    """Computes the largest rational g such that every exponent in `exps` is a
+    positive integer multiple of g. For exponents a_i/b_i in lowest terms,
+    |g| = gcd(a_i) / lcm(b_i).
+
+    Parameters
+    ----------
+    exps
+        Rational exponents of the same base. They are assumed to have the same
+        sign, and the first one gives the sign of the result
+
+    Returns
+    -------
+    sp.Rational
+        The gcd of the exponents with the sign of `exps[0]`, so that
+        base^e = (base^g)^k with k a positive integer for every e in `exps`.
+        Examples: [1/6, 1/9] -> 1/18, [-1/2, -1/3] -> -1/6
+    """
+    exps = [sp.Rational(e) for e in exps]
+    nums = [abs(e.p) for e in exps]
+    denoms = [e.q for e in exps]
+    # gcd of the numerators
+    num_gcd = nums[0]
+    for n in nums[1:]:
+        num_gcd = sp.igcd(num_gcd, n)
+    # lcm of the denominators
+    den_lcm = denoms[0]
+    for d in denoms[1:]:
+        den_lcm = sp.ilcm(den_lcm, d)
+    g = sp.Rational(num_gcd, den_lcm)
+    return g if exps[0] > 0 else -g
+
+
+def split_sym_powers(expr, func_syms):
+    """Moves the integer part of a symbolic exponent out of the power, so that
+    powers whose exponents differ by an integer share the same symbolic factor:
+    base^(s + n + f) -> base^(s + f) * base^n, where s is the symbolic part of
+    the exponent, n an integer and 0 <= f < 1.
+
+    Parameters
+    ----------
+    expr
+        The sympy expression to rewrite
+    func_syms
+        List of independent variable symbols. Only powers whose base depends on
+        them are rewritten, so powers of constants are left unchanged
+
+    Returns
+    -------
+    sp.Expr
+        The expression with the symbolic powers rewritten.
+        Examples: u^(m - 2) -> u^m * u^(-2), u^(m - 1/3) -> u^(m + 2/3) * u^(-1)
+    """
+    subs = {}
+    for power in expr.atoms(sp.Pow):
+        base, exp = power.args
+        if not base.free_symbols & set(func_syms):
+            continue
+        # split the exponent into numeric and symbolic parts: m - 2 -> (-2, m)
+        c, s = exp.as_coeff_Add()
+        if s == 0 or not c.is_Rational:
+            continue
+        n = sp.floor(c)
+        # skip cases where the integer offset is 0
+        if n == 0:
+            continue
+        subs[power] = sp.Mul(sp.Pow(base, exp - n), sp.Pow(base, n))
+    return expr.xreplace(subs)
+
+
 def minimize_pow_vars(powers, new_vars, poly_func_eq, new_eqs, noneg=False):
     """Removes the auxiliary variables of fractional powers that can be written as
     a product of integer powers of the base and of the other auxiliary variables
     with the same base.
+
+    The arguments `powers`, `new_vars`, `poly_func_eq` and `new_eqs` are modified
+    in place: the removed exponents and variables are deleted, their equations in
+    `poly_func_eq` are set to 0, and every occurrence of them is replaced by its
+    rewriting.
 
     Parameters
     ----------
@@ -167,9 +256,9 @@ def minimize_pow_vars(powers, new_vars, poly_func_eq, new_eqs, noneg=False):
 
     Returns
     -------
-    int
-        Number of removed equations that were placed before `curr_eq_index`, used
-        to correct the index of the current equation
+    set
+        The removed auxiliary variables p_i, now written in terms of the base and the
+        remaining auxiliary variables of the same base
     """
     removed = set()
     for base in powers.keys():
@@ -183,7 +272,9 @@ def minimize_pow_vars(powers, new_vars, poly_func_eq, new_eqs, noneg=False):
                 {
                     sp.Rational(expr.args[1]): p
                     for expr, p in new_vars
-                    if expr.func == sp.Pow and expr.args[0] == base
+                    if expr.func == sp.Pow
+                    and expr.args[1].is_number
+                    and expr.args[0] == base
                 }
             )
             repeat_var = pow_to_var[prev_pow]

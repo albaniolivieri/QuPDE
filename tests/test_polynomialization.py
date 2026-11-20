@@ -2,9 +2,11 @@ import pytest
 from sympy import (
     symbols,
     simplify,
+    powsimp,
     expand,
     nsimplify,
     Function,
+    Rational,
     exp,
     sin,
     log,
@@ -13,7 +15,7 @@ from sympy import (
 )
 from sympy import Derivative as D
 
-from qupde.polynomialization import polynomialize
+from qupde.polynomialization import polynomialize, rat_gcd
 
 
 class PDECase:
@@ -149,6 +151,32 @@ def test_data():
         PDECase([(u, u ** (1 / 2) + u ** (3 / 2))]),
         # u_t = u^(2/3) u_xx: u^(2/3)
         PDECase([(u, u ** (2 / 3) * D(u, x, 2))]),
+        # u_t = u^(1/2) + v^(1/3)
+        # v_t = (u v)^(1/9) - (u v)^(1/6)
+        PDECase(
+            [
+                (u, u ** Rational(1, 2) + v ** Rational(1, 3)),
+                (v, (u * v) ** Rational(1, 9) - (u * v) ** Rational(1, 6)),
+            ]
+        ),
+        # u_t = u^(1/2) + u^(1/3)
+        PDECase([(u, u ** Rational(1, 2) + u ** Rational(1, 3))]),
+        # u_t = u^(-1/2) + u^(-1/3)
+        PDECase([(u, u ** Rational(-1, 2) + u ** Rational(-1, 3))]),
+        # porous medium: u_t = omega (omega - 1) u^(omega-2) u_x^2 + omega u^(omega-1) u_xx
+        PDECase(
+            [
+                (
+                    u,
+                    omega * (omega - 1) * u ** (omega - 2) * D(u, x) ** 2
+                    + omega * u ** (omega - 1) * D(u, x, 2),
+                )
+            ]
+        ),
+        # u_t = u^(alpha + 1/2) + u^(alpha - 1/3)
+        PDECase([(u, u ** (alpha + Rational(1, 2)) + u ** (alpha - Rational(1, 3)))]),
+        # u_t = u^alpha + u^(1/2) + u^(1/3)
+        PDECase([(u, u**alpha + u ** Rational(1, 2) + u ** Rational(1, 3))]),
     ]
 
     test_cases_rat = [
@@ -172,6 +200,32 @@ def test_data():
         PDECase([(u, 1 / (1 + cosh(u)))]),
         # u_t = sinh(u) / u
         PDECase([(u, sinh(u) / u)]),
+        # u_t = u^(1/2) + v^(1/3)
+        # v_t = (u v)^(1/9) - (u v)^(1/6)
+        PDECase(
+            [
+                (u, u ** Rational(1, 2) + v ** Rational(1, 3)),
+                (v, (u * v) ** Rational(1, 9) - (u * v) ** Rational(1, 6)),
+            ]
+        ),
+        # u_t = u^(1/2) + u^(1/3)
+        PDECase([(u, u ** Rational(1, 2) + u ** Rational(1, 3))]),
+        # u_t = u^(-1/2) + u^(-1/3)
+        PDECase([(u, u ** Rational(-1, 2) + u ** Rational(-1, 3))]),
+        # porous medium: u_t = omega (omega - 1) u^(omega-2) u_x^2 + omega u^(omega-1) u_xx
+        PDECase(
+            [
+                (
+                    u,
+                    omega * (omega - 1) * u ** (omega - 2) * D(u, x) ** 2
+                    + omega * u ** (omega - 1) * D(u, x, 2),
+                )
+            ]
+        ),
+        # u_t = u^(alpha + 1/2) + u^(alpha - 1/3)
+        PDECase([(u, u ** (alpha + Rational(1, 2)) + u ** (alpha - Rational(1, 3)))]),
+        # u_t = u^alpha + u^(1/2) + u^(1/3)
+        PDECase([(u, u**alpha + u ** Rational(1, 2) + u ** Rational(1, 3))]),
     ]
 
     return {
@@ -208,13 +262,10 @@ def polynomialization_test(test_cases, data, is_rat):
 
         for i in range(len(exprs_orig)):
             result = results[i][1]
-            assert (
-                simplify(
-                    helpers.convert_to_rational(exprs_orig[i][1])
-                    - helpers.convert_to_rational(result)
-                )
-                == 0
-            ), (
+            diff = helpers.convert_to_rational(
+                exprs_orig[i][1]
+            ) - helpers.convert_to_rational(result)
+            assert expand(powsimp(expand(diff))) == 0 or simplify(diff) == 0, (
                 f"Test failed: expressions are not equal for {exprs_orig[i]} \n"
                 + f"Equation: {results[i][1]} \n"
                 + f"Original expression: {expand(helpers.convert_to_rational(exprs_orig[i][1]))} \n"
@@ -235,3 +286,13 @@ def test_to_rational(test_data):
     Test the transformation to rational functions.
     """
     polynomialization_test(test_data["rat"], test_data, is_rat=True)
+
+
+def test_rat_gcd():
+    """
+    Test the gcd of rational exponents used to merge fractional powers.
+    """
+    assert rat_gcd([Rational(1, 6), Rational(1, 9)]) == Rational(1, 18)
+    assert rat_gcd([Rational(2, 3), Rational(1, 2)]) == Rational(1, 6)
+    assert rat_gcd([Rational(-1, 2), Rational(-1, 3)]) == Rational(-1, 6)
+    assert rat_gcd([Rational(1, 3)]) == Rational(1, 3)
