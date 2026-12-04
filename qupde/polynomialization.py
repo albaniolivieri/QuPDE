@@ -1,7 +1,7 @@
 from typing import Optional
 import sympy as sp
 from .quadratization import quadratize, print_quad
-from .utils import get_sys_order
+from .utils import get_sys_order, der_name
 from itertools import product
 from collections import defaultdict
 
@@ -516,6 +516,8 @@ def polynomialize_and_quadratize(
     second_indep=sp.symbols("x"),
     nvars_bound=10,
     printing: Optional[str] = "",  #'pprint' or 'latex'
+    verbose: bool = False,
+    first_only: bool = False,
 ):
     """Combines polynomialization and quadratization into a single step by first
     transforming the system into polynomial form and then finding a quadratization.
@@ -535,6 +537,14 @@ def polynomialize_and_quadratize(
     printing : optional
         If 'pprint', prints the quadratization in a human-readable format.
         If 'latex', prints the quadratization in LaTeX format.
+    verbose : optional
+        If True, prints during the search each quadratization found that improves
+        on the previous one, with its number of new variables. The variables are
+        expressed in terms of the polynomialization variables p_i
+    first_only : optional
+        If True, stops the search at the first quadratization found (after removing
+        redundant variables) and returns it. This is faster, but the result is not
+        guaranteed to have the minimal number of new variables
 
     Returns
     -------
@@ -543,7 +553,12 @@ def polynomialize_and_quadratize(
     """
     poly_sys, aux_poly = polynomialize(func_eq, first_indep, second_indep, is_rat=True)
     quadratic_sys = quadratize(
-        poly_sys, diff_ord=diff_ord, first_indep=first_indep, nvars_bound=nvars_bound
+        poly_sys,
+        diff_ord=diff_ord,
+        first_indep=first_indep,
+        nvars_bound=nvars_bound,
+        verbose=verbose,
+        first_only=first_only,
     )
     if quadratic_sys == []:
         return (poly_sys, aux_poly)
@@ -553,7 +568,7 @@ def polynomialize_and_quadratize(
         der_subs += [
             (
                 sp.Derivative(fun, second_indep, i),
-                sp.symbols(f"{fun.name}_{second_indep.name}{i}"),
+                sp.symbols(der_name(fun.name, second_indep.name, i)),
             )
             for i in range(pde_order, 0, -1)
         ] + [(fun, sp.symbols(fun.name))]
@@ -637,13 +652,13 @@ def print_poly(
         subs += [
             (
                 sp.Derivative(fun, second_indep, i),
-                sp.symbols(f"{fun.name}_{second_indep.name}{i}"),
+                sp.symbols(der_name(fun.name, second_indep.name, i)),
             )
             for i in range(pde_order, 0, -1)
         ] + [(fun, sp.symbols(fun.name))]
     subs += [(new_var, sp.symbols(new_var.name)) for _, new_var in new_vars]
     poly_pde = [
-        (sp.symbols(f"{fun.name}{first_indep}"), rhs.subs(subs))
+        (sp.symbols(der_name(fun.name, first_indep.name)), rhs.subs(subs))
         for fun, rhs in poly_func_eq
     ]
     nonpol_vars = [(sp.symbols(fun.name), expr.subs(subs)) for expr, fun in new_vars]

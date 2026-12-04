@@ -166,6 +166,27 @@ def remove_vars(
     return list_vars
 
 
+def der_name(fun_name: str, var_name: str, order: Optional[int] = None) -> str:
+    """Builds the name of the symbol for the derivative of a function
+
+    Parameters
+    ----------
+    fun_name
+        Name of the differentiated function
+    var_name
+        Name of the variable of differentiation
+    order : optional
+        Order of the derivative, omitted from the name if None
+
+    Returns
+    -------
+    str
+        the name of the derivative symbol
+    """
+    sep = "" if "_" in fun_name else "_"
+    return f"{fun_name}{sep}{var_name}{'' if order is None else order}"
+
+
 def get_pol_diff_order(pol: PolyElement) -> int:
     """Gets the derivative order of a polynomial
 
@@ -194,3 +215,63 @@ def get_pol_diff_order(pol: PolyElement) -> int:
                     var_ord = char + var_ord
             order = max(order, int(var_ord))
     return order
+
+
+def print_aux_vars(new_vars, p_style, nonpoly_vars=(), frac_vars=()):
+    """Prints the definitions of the auxiliary variables of a quadratization,
+    in the order: polynomialization variables, quadratization variables
+    (named w_0, w_1, ...) and fraction variables (as q_i = 1/denominator).
+
+    Parameters
+    ----------
+    new_vars
+        List of quadratization variables as sympy expressions or polynomials
+    p_style
+        The printing style. 'latex' for LaTeX format, any other value
+        for human-readable format (pprint)
+    nonpoly_vars : optional
+        List of tuples (symbol, expression) with the polynomialization variables
+    frac_vars : optional
+        List of tuples (symbol, denominator) with the fraction variables
+
+    Returns
+    -------
+    None
+    """
+    for name, var in nonpoly_vars:
+        eq = sp.Eq(name, var.as_expr())
+        print(sp.latex(eq)) if p_style == "latex" else sp.pprint(eq)
+    for i, var in enumerate(new_vars):
+        eq = sp.Eq(sp.Symbol(f"w_{i}"), var.as_expr())
+        print(sp.latex(eq)) if p_style == "latex" else sp.pprint(eq)
+    for name, var in frac_vars:
+        eq = sp.Eq(name, 1 / var.as_expr())
+        print(sp.latex(eq)) if p_style == "latex" else sp.pprint(eq)
+
+
+def print_partial_quad(quad_vars, poly_syst, p_style="pprint"):
+    """Prints a quadratization found during the search, with its number of
+    new variables. The constants are substituted back into the variables
+    before printing.
+
+    Parameters
+    ----------
+    quad_vars
+        List of quadratization variables as polynomials in the ring of `poly_syst`
+    poly_syst
+        The PDESys being quadratized, used for its constants and fraction variables
+    p_style : optional
+        The printing style. 'latex' for LaTeX format, any other value
+        for human-readable format (pprint)
+
+    Returns
+    -------
+    None
+    """
+    consts = poly_syst.pol_consts
+    new_vars = [v.as_expr().subs(consts) for v in quad_vars]
+    frac_vars = [
+        (n, d.as_expr().subs(consts)) for n, d in poly_syst.get_aux_vars()["frac_vars"]
+    ]
+    print(f"\nQuadratization found ({len(quad_vars)} new variables):")
+    print_aux_vars(new_vars, p_style, frac_vars=frac_vars)

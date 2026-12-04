@@ -10,6 +10,7 @@ from .utils import (
     get_decompositions,
     sort_vars,
     get_pol_diff_order,
+    der_name,
 )
 from .fraction_decomp import FractionDecomp
 
@@ -152,7 +153,7 @@ class PDESys:
             der_subs += [
                 (
                     D(fun, self.sec_indep, i),
-                    sp.symbols(f"{fun.name}_{self.sec_indep.name}{i}"),
+                    sp.symbols(der_name(fun.name, self.sec_indep.name, i)),
                 )
                 for i in range(self.pde_order, 0, -1)
             ] + [(fun, sp.symbols(fun.name))]
@@ -178,7 +179,7 @@ class PDESys:
             poly_vars.append(sp.symbols(fun.name))
             poly_vars.extend(
                 [
-                    sp.symbols(f"{fun.name}_{self.sec_indep.name}{i}")
+                    sp.symbols(der_name(fun.name, self.sec_indep.name, i))
                     for i in range(1, self.pde_order + self.diff_quad_order + 1)
                 ]
             )
@@ -210,7 +211,7 @@ class PDESys:
         frac_decomp.rels_as_poly(R)
 
         pde_pol = [
-            (sp.symbols(f"{fun.name}_{self.first_indep}"), R(sp.simplify(eq)))
+            (sp.symbols(der_name(fun.name, self.first_indep.name)), R(sp.simplify(eq)))
             for fun, eq in func_eq
         ]
 

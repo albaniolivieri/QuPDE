@@ -16,7 +16,7 @@ References:
 t, x = sp.symbols("t x")
 u = sp.Function("u")(t, x)
 
-p = 6
+p = 5
 u_t = D(u, x, 2) + u**p
 
 # we run QuPDE for the nonlinear heat equation

@@ -55,6 +55,7 @@ if __name__ == "__main__":
         nvars_bound=7,
         printing="pprint",
         show_nodes=True,
+        first_only=True,
     )
 
     print("Average time", avg)

@@ -4,7 +4,7 @@ from queue import PriorityQueue
 from collections import deque
 from itertools import chain, combinations
 from sympy.polys.rings import PolyElement
-from .utils import get_pol_diff_order
+from .utils import get_pol_diff_order, print_partial_quad
 from .pde_sys import PDESys
 
 
@@ -85,6 +85,8 @@ def bnb(
     best_nvars: int,
     poly_syst: PDESys,
     sort_fun: Callable,
+    verbose: bool = False,
+    first_only: bool = False,
 ) -> tuple[list[PolyElement], int, int]:
     """Branch and bound algorithm to find the best quadratization of a polynomial system.
 
@@ -98,6 +100,10 @@ def bnb(
         The polynomial system to quadratize
     sort_fun
         The function to sort the proposed new variables
+    verbose : optional
+        If True, prints each quadratization found that improves on the previous one
+    first_only : optional
+        If True, stops exploring branches once a quadratization is found and returns it
 
     Returns
     -------
@@ -116,6 +122,8 @@ def bnb(
 
     if result_quad[0]:
         shrinked_quad = shrink_quad(new_vars, poly_syst)
+        if verbose:
+            print_partial_quad(shrinked_quad, poly_syst)
         return shrinked_quad, len(shrinked_quad), 1
     else:
         if len(new_vars) >= best_nvars - 1:
@@ -128,18 +136,23 @@ def bnb(
 
     for p_vars in prop_vars:
         quad_vars, nvars, traversed = bnb(
-            new_vars + list(p_vars), min_nvars, poly_syst, sort_fun
+            new_vars + list(p_vars), min_nvars, poly_syst, sort_fun, verbose, first_only
         )
         traversed_total += traversed
         if nvars < min_nvars:
-            min_nvars = nvars
-            best_quad_vars = quad_vars
+            min_nvars, best_quad_vars = nvars, quad_vars
+            if first_only:
+                break
 
     return best_quad_vars, min_nvars, traversed_total
 
 
 def nearest_neighbor(
-    poly_syst: PDESys, sort_fun: Callable, new_vars: Optional[list[PolyElement]] = []
+    poly_syst: PDESys,
+    sort_fun: Callable,
+    new_vars: Optional[list[PolyElement]] = [],
+    verbose: bool = False,
+    first_only: bool = False,
 ) -> tuple[list[PolyElement], int]:
     """Incremental nearest neighbor algorithm to find the best quadratization of a polynomial system.
 
@@ -151,6 +164,10 @@ def nearest_neighbor(
         The function to sort the proposed new variables
     new_vars : optional
         List of proposed new variables
+    verbose : optional
+        If True, prints each quadratization found that improves on the previous one
+    first_only : optional
+        If True, returns the first quadratization found instead of continuing the search
 
     Returns
     -------
@@ -178,11 +195,12 @@ def nearest_neighbor(
 
         if result_quad[0]:
             shrinked_quad = shrink_quad(new_vars, poly_syst)
-            if quad_temp:
-                if len(shrinked_quad) < len(quad_temp):
-                    quad_temp = shrinked_quad
-            else:
+            if quad_temp is None or len(shrinked_quad) < len(quad_temp):
                 quad_temp = shrinked_quad
+                if verbose:
+                    print_partial_quad(quad_temp, poly_syst)
+            if first_only:
+                return quad_temp, node_count
             # we check if the subproblems in the FIFO queue are worth exploring
             # after finding a quadratization
             while len(NS_queue) > 0:

@@ -4,7 +4,7 @@ from sympy.polys.rings import PolyElement
 from .pde_sys import PDESys
 from .search_quad import bnb, nearest_neighbor
 from .mon_heuristics import by_fun, by_degree_order, by_order_degree
-from .utils import get_sys_order
+from .utils import get_sys_order, print_aux_vars
 
 
 def quadratize(
@@ -16,6 +16,8 @@ def quadratize(
     search_alg: Optional[str] = "bnb",  # 'bnb' or 'inn'
     printing: Optional[str] = "",  #'pprint' or 'latex'
     show_nodes: bool = False,
+    verbose: bool = False,
+    first_only: bool = False,
 ) -> tuple[list[PolyElement], list[PolyElement], int]:
     """Finds a quadratization for a given PDE
 
@@ -38,6 +40,14 @@ def quadratize(
         If 'latex', prints the quadratization in LaTeX format.
     show_nodes : optional
         If True, returns the number of nodes traversed by the algorithm
+    verbose : optional
+        If True, prints during the search each quadratization found that improves
+        on the previous one, with its number of new variables. The last one printed
+        is the best quadratization found so far
+    first_only : optional
+        If True, stops the search at the first quadratization found (after removing
+        redundant variables) and returns it. This is faster, but the result is not
+        guaranteed to have the minimal number of new variables
 
     Returns
     -------
@@ -93,9 +103,15 @@ def quadratize(
         )
 
     if search_alg == "inn":
-        quad, nodes = nearest_neighbor(poly_syst, sort_fun, new_vars=[])
+        quad, nodes = nearest_neighbor(
+            poly_syst,
+            sort_fun,
+            new_vars=[],
+            verbose=verbose,
+            first_only=first_only,
+        )
     elif search_alg == "bnb":
-        quad, _, nodes = bnb([], nvars_bound, poly_syst, sort_fun)
+        quad, _, nodes = bnb([], nvars_bound, poly_syst, sort_fun, verbose, first_only)
     else:
         raise ValueError(f"Unknown search algorithm: {search_alg}")
     if quad is None:
@@ -193,27 +209,15 @@ def print_quad(poly_syst: PDESys, p_style: str):
     if p_style not in ["pprint", "latex"]:
         raise ValueError(f"Unknown printing style: {p_style}")
     new_pde = poly_syst.get_quad_sys()
-    new_vars_named = [
-        (sp.symbols(f"w_{i}"), pol)
-        for i, pol in enumerate(poly_syst.get_aux_vars()["new_vars"])
-    ]
+    aux = poly_syst.get_aux_vars()
 
     print("\nQuadratization:")
-    for name, var in poly_syst.get_aux_vars()["nonpoly_vars"]:
-        if p_style == "latex":
-            print(sp.latex(sp.Eq(name, var.as_expr())))
-        else:
-            sp.pprint(sp.Eq(name, var.as_expr()))
-    for name, var in new_vars_named:
-        if p_style == "latex":
-            print(sp.latex(sp.Eq(name, var.as_expr())))
-        else:
-            sp.pprint(sp.Eq(name, var.as_expr()))
-    for name, var in poly_syst.get_aux_vars()["frac_vars"]:
-        if p_style == "latex":
-            print(sp.latex(sp.Eq(name, 1 / var.as_expr())))
-        else:
-            sp.pprint(sp.Eq(name, 1 / var.as_expr()))
+    print_aux_vars(
+        aux["new_vars"],
+        p_style,
+        nonpoly_vars=aux["nonpoly_vars"],
+        frac_vars=aux["frac_vars"],
+    )
     print("\nQuadratic PDE:")
     for exprs in new_pde:
         if p_style == "latex":
