@@ -101,7 +101,7 @@ class FractionDecomp:
         for k in range(len(pde_sys)):
             n, d = sp.fraction(pde_sys[k][1])
             d_factor = sp.factor_list(d, gens=pol_syms)
-            pde_sys[k] = (pde_sys[k][0], n)
+            pde_sys[k] = (pde_sys[k][0], n / d_factor[0])
             if d != 1:
                 for j in range(len(d_factor[1])):
                     rel = d_factor[1][j][0]
@@ -127,7 +127,7 @@ class FractionDecomp:
                     R(sp.nsimplify(pde_sys[k][1], rational=True))
                     .div(groeb_rels)[1]
                     .as_expr()
-                    / d_factor[0],
+                    # / d_factor[0],
                 )
         q_vars_def = list(zip(q_vars_def.keys(), q_vars_def.values()))
         groeb_rels = [rel.as_expr() for rel in groeb_rels]

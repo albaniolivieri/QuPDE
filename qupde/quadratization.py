@@ -18,6 +18,7 @@ def quadratize(
     show_nodes: bool = False,
     verbose: bool = False,
     first_only: bool = False,
+    prune: bool = True,
 ) -> tuple[list[PolyElement], list[PolyElement], int]:
     """Finds a quadratization for a given PDE
 
@@ -48,6 +49,7 @@ def quadratize(
         If True, stops the search at the first quadratization found (after removing
         redundant variables) and returns it. This is faster, but the result is not
         guaranteed to have the minimal number of new variables
+    prune : optional
 
     Returns
     -------
@@ -121,6 +123,7 @@ def quadratize(
         else:
             return []
     poly_syst.set_new_vars(pol_vars=quad)
+    
     _, quad_syst = poly_syst.try_make_quadratic()
     orig_frac_vars = poly_syst.get_aux_vars()["frac_vars"]
     frac_vars = [
@@ -136,6 +139,9 @@ def quadratize(
             quad_syst[i].lhs, quad_syst[i].rhs.subs(poly_syst.pol_consts)
         )
     poly_syst.set_quad_sys(quad_syst)
+    
+    if prune:
+        poly_syst.prune_quadratization()
 
     if printing:
         print_quad(poly_syst, p_style=printing)
@@ -155,7 +161,7 @@ def check_quadratization(
     new_vars: list[PolyElement],
     n_diff: int,
     first_indep: Optional[sp.Symbol] = sp.symbols("t"),
-) -> bool:
+) -> tuple[bool, list]:
     """Checks if a given set of new variables is a quadratization for the provided PDE
 
     Parameters
@@ -171,8 +177,10 @@ def check_quadratization(
 
     Returns
     -------
-    bool
-        True if the proposed quadratization is valid, False otherwise
+    tuple[bool, list]
+        (True, quadratic system as a list of sp.Eq) if the proposed variables are a
+        quadratization, otherwise (False, list of (derivative symbol, polynomial) with
+        the non-quadratic part of each equation)
     """
     undef_fun = [symbol for symbol, _ in func_eq]
     x_var = [
@@ -181,6 +189,9 @@ def check_quadratization(
 
     poly_syst = PDESys(func_eq, n_diff, (first_indep, x_var), new_vars)
     bool_r, quad_rep = poly_syst.try_make_quadratic()
+    # on failure, quad_rep holds the non-quadratic residues (tuples), not equations
+    if not bool_r:
+        return False, quad_rep
     quadratic_sys = [
         sp.Eq(quad_rep[i].lhs, quad_rep[i].rhs.subs(poly_syst.pol_consts))
         for i in range(len(quad_rep))

@@ -8,7 +8,9 @@ a = sp.symbols("a", constant=True)
 p = sp.symbols("p", constant=True)
 
 # Viscous Hamilton-Jacobi equation in 1D: u_t = u_xx + a |u_x|^p
-u_t = D(u, x, 2) + a * (D(u, x) ** 2) ** (p / 2)
+# u_t = D(u, x, 2) + a * (D(u, x) ** 2) ** (p / 2)
+u_t = D(u, x, 2) + a * (D(u, x)) ** (p)
+
 
 # we run QuPDE for the viscous Hamilton-Jacobi equation
 if __name__ == "__main__":

@@ -121,8 +121,10 @@ def bnb(
     result_quad = poly_syst.try_make_quadratic()
 
     if result_quad[0]:
-        shrinked_quad = shrink_quad(new_vars, poly_syst)
         if verbose:
+            print_partial_quad(new_vars, poly_syst)
+        shrinked_quad = shrink_quad(new_vars, poly_syst)
+        if shrinked_quad != new_vars and verbose:
             print_partial_quad(shrinked_quad, poly_syst)
         return shrinked_quad, len(shrinked_quad), 1
     else:

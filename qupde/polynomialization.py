@@ -1,5 +1,6 @@
-from typing import Optional
+from typing import Optional, Union
 import sympy as sp
+from .pde_sys import PDESys
 from .quadratization import quadratize, print_quad
 from .utils import get_sys_order, der_name
 from itertools import product
@@ -61,11 +62,12 @@ def polynomialize(
             )
             if not new_var:
                 break
-            # Stage 2: handle auxiliary variables with noninteger powers
+            # Stage 2: handle auxiliary variables with nonpolynomial powers
             if (
                 new_var.func == sp.Pow
                 and new_var.args[1].is_number
-                and (not new_var.args[1].is_integer or new_var.args[0] in powers)
+                and (not new_var.args[1].is_integer or new_var.args[1] < 0 
+                     or new_var.args[0] in powers)
             ):
                 base = new_var.args[0]
                 power_list = powers[base]
@@ -158,7 +160,7 @@ def polynomialize(
     return poly_func_eq, new_vars
 
 
-def rat_gcd(exps):
+def rat_gcd(exps: list[sp.Rational]) -> sp.Rational:
     """Computes the largest rational g such that every exponent in `exps` is a
     positive integer multiple of g. For exponents a_i/b_i in lowest terms,
     |g| = gcd(a_i) / lcm(b_i).
@@ -191,7 +193,7 @@ def rat_gcd(exps):
     return g if exps[0] > 0 else -g
 
 
-def split_sym_powers(expr, func_syms):
+def split_sym_powers(expr: sp.Expr, func_syms: list[sp.Symbol]) -> sp.Expr:
     """Moves the integer part of a symbolic exponent out of the power, so that
     powers whose exponents differ by an integer share the same symbolic factor:
     base^(s + n + f) -> base^(s + f) * base^n, where s is the symbolic part of
@@ -228,7 +230,13 @@ def split_sym_powers(expr, func_syms):
     return expr.xreplace(subs)
 
 
-def minimize_pow_vars(powers, new_vars, poly_func_eq, new_eqs, noneg=False):
+def minimize_pow_vars(
+    powers: dict[sp.Expr, list[sp.Rational]],
+    new_vars: list[tuple[sp.Expr, sp.Function]],
+    poly_func_eq: list[tuple[sp.Function, sp.Expr]],
+    new_eqs: list[tuple[sp.Function, sp.Expr]],
+    noneg: bool = False,
+) -> set[sp.Function]:
     """Removes the auxiliary variables of fractional powers that can be written as
     a product of integer powers of the base and of the other auxiliary variables
     with the same base.
@@ -341,7 +349,9 @@ def get_non_pol_var(
     return new_var
 
 
-def rewrite_as_int(powers, new_power):
+def rewrite_as_int(
+    powers: list[sp.Rational], new_power: sp.Rational
+) -> tuple[sp.Integer, list[sp.Integer]]:
     """Scales a list of rational exponents and a new exponent by the least common
     multiple of their denominators, so that all of them become integers.
 
@@ -365,7 +375,9 @@ def rewrite_as_int(powers, new_power):
     return num_target, list_ints
 
 
-def int_linear_comb(target, nums, noneg=False):
+def int_linear_comb(
+    target: sp.Integer, nums: list[sp.Integer], noneg: bool = False
+) -> Optional[dict[sp.Integer, int]]:
     """Finds integer coefficients c_i such that sum(c_i * nums_i) = target.
 
     Parameters
@@ -414,7 +426,9 @@ def int_linear_comb(target, nums, noneg=False):
     return dict(zip(nums, small))
 
 
-def is_new_pow_var(new_pow_var, prev_pow_vars, noneg=False):
+def is_new_pow_var(
+    new_pow_var: sp.Rational, prev_pow_vars: list[sp.Rational], noneg: bool = False
+) -> tuple[bool, Optional[dict[sp.Integer, int]]]:
     """Checks if a power of a base needs a new auxiliary variable, or if it can be
     written as a product of integer powers of the auxiliary variables already
     introduced for the same base.
@@ -446,7 +460,9 @@ def is_new_pow_var(new_pow_var, prev_pow_vars, noneg=False):
     return False, coeffs
 
 
-def smallest_int_comb(target, nums, max_bound, noneg=False):
+def smallest_int_comb(
+    target: sp.Integer, nums: list[sp.Integer], max_bound: int, noneg: bool = False
+) -> Optional[tuple[int, ...]]:
     """Searches the integer coefficients c_i with sum(c_i * nums_i) = target and
     minimal sum(|c_i|). Ties are broken by preferring fewer negative coefficients.
 
@@ -510,15 +526,18 @@ def get_new_eq(
 
 
 def polynomialize_and_quadratize(
-    func_eq,
+    func_eq: list[tuple[sp.Function, sp.Expr]],
     diff_ord: Optional[int] = None,
-    first_indep=sp.symbols("t"),
-    second_indep=sp.symbols("x"),
-    nvars_bound=10,
+    first_indep: sp.Symbol = sp.symbols("t"),
+    second_indep: sp.Symbol = sp.symbols("x"),
+    nvars_bound: int = 10,
     printing: Optional[str] = "",  #'pprint' or 'latex'
     verbose: bool = False,
     first_only: bool = False,
-):
+) -> Union[
+    PDESys,
+    tuple[list[tuple[sp.Function, sp.Expr]], list[tuple[sp.Expr, sp.Function]]],
+]:
     """Combines polynomialization and quadratization into a single step by first
     transforming the system into polynomial form and then finding a quadratization.
 
@@ -559,6 +578,7 @@ def polynomialize_and_quadratize(
         nvars_bound=nvars_bound,
         verbose=verbose,
         first_only=first_only,
+        prune=False
     )
     if quadratic_sys == []:
         return (poly_sys, aux_poly)
@@ -576,12 +596,18 @@ def polynomialize_and_quadratize(
         (sp.symbols(fun.name), expr.subs(der_subs)) for expr, fun in aux_poly
     ]
     quadratic_sys.set_new_vars(nonpol_vars=nonpol_vars)
+    quadratic_sys.prune_quadratization()
     if printing:
         print_quad(quadratic_sys, p_style=printing)
     return quadratic_sys
 
 
-def renumber_vars(poly_func_eq, new_vars, first_indep, second_indep):
+def renumber_vars(
+    poly_func_eq: list[tuple[sp.Function, sp.Expr]],
+    new_vars: list[tuple[sp.Expr, sp.Function]],
+    first_indep: sp.Symbol,
+    second_indep: sp.Symbol,
+) -> tuple[list[tuple[sp.Function, sp.Expr]], list[tuple[sp.Expr, sp.Function]]]:
     """Renames the auxiliary variables in the order of `new_vars`,
     removing the gaps left by the variables eliminated during the polynomialization.
 
@@ -616,10 +642,10 @@ def print_poly(
     poly_func_eq: list[tuple[sp.Function, sp.Expr]],
     new_vars: list[tuple[sp.Function, sp.Expr]],
     first_indep: sp.Symbol,
-    second_indep,
-    pde_order,
+    second_indep: sp.Symbol,
+    pde_order: int,
     p_style: str,
-):
+) -> None:
     """Prints the polynomialization result, including the auxiliary variables
     and the polynomial PDE system.
 

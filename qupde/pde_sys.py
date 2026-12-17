@@ -461,7 +461,7 @@ class PDESys:
         Returns
         -------
         list
-            a list with tuples that represent each quation
+            a list with tuples that represent each equation
         """
         return self.quad_sys
 
@@ -533,6 +533,7 @@ class PDESys:
             + new_vars_x
             + self.frac_ders["x_der"]
         )
+        # print('new_vars_named', new_vars_named)
         result = is_quadratization(V, deriv_t, self.frac_decomps)
         if not result[0]:
             self.NS_list = result[1]
@@ -592,3 +593,119 @@ class PDESys:
         sorted_vars = sort_vars(new_vars, sort_fun)
 
         return sorted_vars
+
+    def prune_unused_vars(
+    self,
+) -> tuple[list[sp.Eq], set[str]]:
+        """Removes the auxiliary variables whose values are not needed to compute
+        the original unknowns, together with their equations.
+
+        Parameters
+        ----------
+        quad_sys
+            List of sp.Eq with left-hand sides named der_name(var, t)
+        orig_vars
+            Names of the variables that are always kept (the original unknowns)
+        aux_names
+            Names of the auxiliary variables (w_i, q_i, p_i) that may be removed
+        first_indep, second_indep
+            The independent variables
+
+        Returns
+        -------
+        tuple[list[sp.Eq], set[str]]
+            the equations of the variables that are used, and the names of those variables
+        """
+        quad_sys = self.get_quad_sys()
+        aux = self.get_aux_vars()
+        t, x = self.first_indep.name, self.sec_indep.name
+        max_order = self.get_pde_order() + self.get_diff_quad_order()
+        
+        aux_names = (
+            [f"w_{i}" for i in range(len(aux["new_vars"]))]
+            + [q.name for q, _ in aux["frac_vars"]]
+            + [p.name for p, _ in aux["nonpoly_vars"]]
+        )
+        
+        aux_of_lhs = {der_name(b, t): b for b in aux_names}
+        eq_of = {aux_of_lhs[eq.lhs.name]: eq for eq in quad_sys if eq.lhs.name in aux_of_lhs}
+        aux_names_ders = {
+            b: {b} | {der_name(b, x, i) for i in range(1, max_order + 1)} for b in aux_names
+        }
+        used = set()
+        stack = [eq for eq in quad_sys if eq.lhs.name not in aux_of_lhs]
+
+        while stack:
+            rhs_names = {sym.name for sym in stack.pop().rhs.free_symbols}
+            for fun, syms in aux_names_ders.items():
+                if fun not in used and syms & rhs_names:
+                    used.add(fun)
+                    stack.append(eq_of[fun])
+        
+        kept = [
+            eq
+            for eq in quad_sys
+            if eq.lhs.name not in aux_of_lhs or aux_of_lhs[eq.lhs.name] in used
+        ]
+        return kept, used
+    
+    def prune_quadratization(self):
+        quad_sys, used = self.prune_unused_vars()
+        t_sym, x_sym = self.first_indep, self.sec_indep
+        aux = self.get_aux_vars()
+        max_order = self.get_pde_order() + self.get_diff_quad_order()
+        
+        kept = {
+            "w": [
+                (f"w_{i}", defin)
+                for i, defin in enumerate(aux["new_vars"])
+                if f"w_{i}" in used
+            ],
+            "q": [(q.name, denom) for q, denom in aux["frac_vars"] if q.name in used],
+            "p": [(p.name, defin) for p, defin in aux["nonpoly_vars"] if p.name in used],
+        }
+        mapping = {}
+        for prefix, kept_vars in kept.items():
+            for j, (old, _) in enumerate(kept_vars):
+                new = f"{prefix}_{j}"
+                mapping[sp.Symbol(old)] = sp.Symbol(new)
+                mapping[sp.Symbol(der_name(old, t_sym.name))] = sp.Symbol(der_name(new, t_sym.name))
+                for i in range(1, max_order + 1):
+                    mapping[sp.Symbol(der_name(old, x_sym.name, i))] = sp.Symbol(
+                        der_name(new, x_sym.name, i)
+                    )
+                if prefix == "p":
+                    mapping[sp.Function(old)(t_sym, x_sym)] = sp.Function(new)(
+                        t_sym, x_sym
+                    )
+        quad_sys = [
+            sp.Eq(eq.lhs.xreplace(mapping), eq.rhs.xreplace(mapping)) for eq in quad_sys
+        ]
+        
+        removed_defs = {}
+        for p, defin in aux["nonpoly_vars"]:
+            if p.name not in used:
+                defin = defin.xreplace(removed_defs)
+                removed_defs[p] = defin
+                removed_defs[sp.Function(p.name)(t_sym, x_sym)] = defin
+        for q, denom in aux["frac_vars"]:
+            if q.name not in used:
+                removed_defs[q] = 1 / denom.xreplace(removed_defs)
+                
+        self.set_new_vars(
+            pol_vars=[
+                defin.xreplace(removed_defs).xreplace(mapping) for _, defin in kept["w"]
+            ],
+            frac_vars=[
+                (mapping[sp.Symbol(old)], denom.xreplace(removed_defs).xreplace(mapping))
+                for old, denom in kept["q"]
+            ],
+            nonpol_vars=[
+                (mapping[sp.Symbol(old)], defin.xreplace(removed_defs).xreplace(mapping))
+                for old, defin in kept["p"]
+            ],
+        )
+        self.set_quad_sys(quad_sys)
+        
+        
+        

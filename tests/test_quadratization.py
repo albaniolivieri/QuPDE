@@ -143,6 +143,8 @@ def test_data():
         PDECase([(u, u**2 * D(u, x, 2) ** 2)], 4),
         # u_t = u**2 * u_xxxx
         PDECase([(u, u**2 * D(u, x, 4))], 5),
+        # u_t = u**3 / 5 (numeric denominator must be kept)
+        PDECase([(u, u**3 / 5)], 1),
     ]
 
     test_cases_rat = [
@@ -204,6 +206,9 @@ def test_data():
         # u_t = 1/((v+1)(u+1))
         # v_t = 1/u
         PDECase([(u, 1 / ((v + 1) * (u + 1))), (v, 1 / u)], 0),
+        # u_t = u/(3v)
+        # v_t = u**2/5
+        PDECase([(u, u / (3 * v)), (v, u**2 / 5)], 0),
     ]
 
     test_cases_coeff_sym = [
@@ -242,6 +247,8 @@ def quadratization_test(search_alg, test_cases, data):
             test.n_diff,
             search_alg=search_alg,
             nvars_bound=test.n_vars_bound,
+            # check_quadratization below needs every q_i and the w_i written in them
+            prune=False,
         )
         assert isinstance(poly_syst, PDESys), (
             f"Quadratization not found for {test.func_eq}"

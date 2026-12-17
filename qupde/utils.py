@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional, Callable, TYPE_CHECKING
+from typing import Optional, Callable, Sequence, Union, TYPE_CHECKING
 import re
 from functools import reduce
 import sympy as sp
@@ -9,6 +9,7 @@ from sympy.polys.rings import PolyElement
 
 if TYPE_CHECKING:
     from .fraction_decomp import FractionDecomp
+    from .pde_sys import PDESys
 
 
 def get_sys_order(set_derivs: list[sp.Symbol]) -> int:
@@ -217,7 +218,12 @@ def get_pol_diff_order(pol: PolyElement) -> int:
     return order
 
 
-def print_aux_vars(new_vars, p_style, nonpoly_vars=(), frac_vars=()):
+def print_aux_vars(
+    new_vars: Sequence[Union[sp.Expr, PolyElement]],
+    p_style: str,
+    nonpoly_vars: Sequence[tuple[sp.Symbol, sp.Expr]] = (),
+    frac_vars: Sequence[tuple[sp.Symbol, Union[sp.Expr, PolyElement]]] = (),
+) -> None:
     """Prints the definitions of the auxiliary variables of a quadratization,
     in the order: polynomialization variables, quadratization variables
     (named w_0, w_1, ...) and fraction variables (as q_i = 1/denominator).
@@ -249,7 +255,9 @@ def print_aux_vars(new_vars, p_style, nonpoly_vars=(), frac_vars=()):
         print(sp.latex(eq)) if p_style == "latex" else sp.pprint(eq)
 
 
-def print_partial_quad(quad_vars, poly_syst, p_style="pprint"):
+def print_partial_quad(
+    quad_vars: list[PolyElement], poly_syst: PDESys, p_style: str = "pprint"
+) -> None:
     """Prints a quadratization found during the search, with its number of
     new variables. The constants are substituted back into the variables
     before printing.
@@ -275,3 +283,61 @@ def print_partial_quad(quad_vars, poly_syst, p_style="pprint"):
     ]
     print(f"\nQuadratization found ({len(quad_vars)} new variables):")
     print_aux_vars(new_vars, p_style, frac_vars=frac_vars)
+
+
+def prune_unused_vars(
+    poly_sys: list[sp.Eq],
+) -> tuple[list[sp.Eq], set[str]]:
+    """Removes the auxiliary variables whose values are not needed to compute
+    the original unknowns, together with their equations.
+
+    Parameters
+    ----------
+    quad_sys
+        List of sp.Eq with left-hand sides named der_name(var, t)
+    orig_vars
+        Names of the variables that are always kept (the original unknowns)
+    aux_names
+        Names of the auxiliary variables (w_i, q_i, p_i) that may be removed
+    first_indep, second_indep
+        The independent variables
+
+    Returns
+    -------
+    tuple[list[sp.Eq], set[str]]
+        the equations of the variables that are used, and the names of those variables
+    """
+    quad_sys = poly_sys.get_quad_sys()
+    aux = poly_sys.get_aux_vars()
+    t, x = poly_sys.first_indep.name, poly_sys.sec_indep.name
+    max_order = poly_sys.get_pde_order() + poly_sys.get_diff_quad_order()
+    
+    aux_names = (
+        [f"w_{i}" for i in range(len(aux["new_vars"]))]
+        + [q.name for q, _ in aux["frac_vars"]]
+        + [p.name for p, _ in aux["nonpoly_vars"]]
+    )
+    
+    aux_of_lhs = {der_name(b, t): b for b in aux_names}
+    eq_of = {aux_of_lhs[eq.lhs.name]: eq for eq in quad_sys if eq.lhs.name in aux_of_lhs}
+    aux_names_ders = {
+        b: {b} | {der_name(b, x, i) for i in range(1, max_order + 1)} for b in aux_names
+    }
+    used = set()
+    stack = [eq for eq in quad_sys if eq.lhs.name not in aux_of_lhs]
+
+    while stack:
+        rhs_names = {sym.name for sym in stack.pop().rhs.free_symbols}
+        for fun, syms in aux_names_ders.items():
+          if fun not in used and syms & rhs_names:
+              used.add(fun)
+              stack.append(eq_of[fun])
+    
+    kept = [
+        eq
+        for eq in quad_sys
+        if eq.lhs.name not in aux_of_lhs or aux_of_lhs[eq.lhs.name] in used
+    ]
+    return kept, used
+    
+    
